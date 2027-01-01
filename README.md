@@ -2,7 +2,7 @@
 
 Navatics went bankrupt and shut down its cloud, which the Navatics app needs to
 log in and to prove ownership of your drone — so the drone became unusable. These
-three patches turn the stock **Navatics app v0.4.2** into a fully **offline** app
+four patches turn the stock **Navatics app v0.4.2** into a fully **offline** app
 that works without that (dead) cloud.
 
 This repo contains **only the patches** — no Navatics app code. You supply the
@@ -16,6 +16,7 @@ Apply them **in order** to the pristine smali produced by `apktool d`:
 | 1 | `01-offline-account-login-bypass.patch` | Removes the dead-cloud account/login gates so the app will connect without an account. |
 | 2 | `02-offline-auth-triggers.patch` | Makes the base + drone authentication actually fire when there is no logged-in cloud user. |
 | 3 | `03-ownership-rebind-verify.patch` | **The core fix.** Re-binds the base and drone to a 32-byte owner UID this app controls, and verifies it (self-healing, verify-first). |
+| 4 | `04-offline-dive-log-user.patch` | Gives the app a stable local user offline, so the Dive Log / Profile / Media screens work instead of dead-ending on "Please Login First". |
 
 Each `.patch` file begins with a plain-English `WHAT THIS PATCH DOES` header
 explaining every change before the actual diff.

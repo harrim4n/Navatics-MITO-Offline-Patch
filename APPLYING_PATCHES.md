@@ -70,7 +70,7 @@ multidex), `res/`, `AndroidManifest.xml`, etc. The patches target files under
 
 ## 3. Apply the patches
 
-From **inside the decoded directory** (`work/smali`), apply all three **in
+From **inside the decoded directory** (`work/smali`), apply all four **in
 order**:
 
 ```bash
@@ -85,6 +85,7 @@ cd work/smali
 git apply "$PATCHES"/01-offline-account-login-bypass.patch
 git apply "$PATCHES"/02-offline-auth-triggers.patch
 git apply "$PATCHES"/03-ownership-rebind-verify.patch
+git apply "$PATCHES"/04-offline-dive-log-user.patch
 ```
 
 Each patch prints the files it touches. No `.rej` (reject) files should appear.
@@ -223,11 +224,13 @@ length, `15` = not owner, `5` = not activated, `0`/`12` = owner. The cloud used
 to supply the real owner UID; since it's gone and unrecoverable, the fix
 re-binds both devices to a UID we control using the SDK's local `ChangeUid`
 (no network), authorised by the device's own serial which it broadcasts over the
-link (so no serial is hard-coded in the patch). The three patches, in layers:
+link (so no serial is hard-coded in the patch). The four patches, in layers:
 
 1. remove the dead-cloud **account/login** gates,
 2. let **authentication fire** with no cloud user,
-3. **present + bind** the 32-byte owner UID (verify-first, self-healing).
+3. **present + bind** the 32-byte owner UID (verify-first, self-healing),
+4. supply a **local offline user** so the per-account screens (Dive Log,
+   Profile, Media Library) work without a cloud login.
 
 Each patch file documents its own smali changes in its header.
 

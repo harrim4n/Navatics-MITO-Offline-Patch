@@ -1,0 +1,76 @@
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+From: Navatics Offline Recovery <noreply@localhost>
+Date: Wed, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Offline: local user so Dive Log / Profile work without cloud
+
+WHAT THIS PATCH DOES
+====================
+Makes the per-account screens (Dive Log, Profile, Media Library) usable
+offline by giving the app a local user to work under.
+
+* framework/user/NvUserManager.smali  -> method d()  (getCurrentUser)
+    Originally returns the cached signed-in user, or null. Since the only way
+    to sign in was Navatics' (dead) cloud, it is always null offline, so those
+    screens dead-ended -- tapping the Dive Log tab just toasted "Please Login
+    First" (HomepageActivity gates the tab on this being non-null).
+
+    d() now lazily creates and caches a single stable local user the first time
+    one is requested:
+        email    = offline@navatics.local   (fixed, so local dive-log records
+                                              stay under one identity)
+        nickName = "Offline"
+    instead of returning null. The homepage gate then passes and
+    DiveLogHomeActivity loads its per-user ObjectBox query normally.
+
+WHY
+===
+The dive log is stored locally in ObjectBox keyed by the user's e-mail, and
+the screen also reads the user's name/avatar -- so it needs a user object, not
+just a bypassed gate. Synthesizing one fixed local user is the smallest change
+that makes the whole per-account UI work consistently offline.
+
+NOTES
+=====
+* The user is never written to the cloud (there is none) or persisted to the
+  ObjectBox store, so no sync/login network activity is triggered.
+* The synthetic user has no avatar, so the header shows the app's default
+  Navatics icon (a harmless Glide "file not found" for the missing image).
+* No effect on connecting to the drone or streaming video -- that path does
+  not depend on the user object (verified on hardware).
+---
+diff --git a/smali/com/navatics/app/framework/user/NvUserManager.smali b/smali/com/navatics/app/framework/user/NvUserManager.smali
+index ba13b6a..af7aeaf 100644
+--- a/smali/com/navatics/app/framework/user/NvUserManager.smali
++++ b/smali/com/navatics/app/framework/user/NvUserManager.smali
+@@ -2473,11 +2473,30 @@
+ .end method
+ 
+ .method public d()Lcom/navatics/app/framework/user/NvUser;
+-    .locals 1
++    .locals 2
+ 
+     .line 119
+     iget-object v0, p0, Lcom/navatics/app/framework/user/NvUserManager;->c:Lcom/navatics/app/framework/user/NvUser;
+ 
++    if-nez v0, :cond_have
++
++    # OFFLINE RECOVERY: Navatics' cloud (the only way to sign in) is dead, so
++    # there is never a signed-in user and every per-account screen (dive log,
++    # profile, media library) used to dead-end on "Please Login First".
++    # Synthesize a single stable local user the first time one is needed and
++    # cache it, so those screens work offline under one consistent identity.
++    # The fixed e-mail keeps locally-recorded dive logs partitioned the same
++    # way across sessions. Not persisted to the cloud (there is none) and not
++    # written to the ObjectBox store, so no sync is triggered.
++    new-instance v0, Lcom/navatics/app/framework/user/NvUser;
++    invoke-direct {v0}, Lcom/navatics/app/framework/user/NvUser;-><init>()V
++    const-string v1, "offline@navatics.local"
++    invoke-virtual {v0, v1}, Lcom/navatics/app/framework/user/NvUser;->setEmail(Ljava/lang/String;)V
++    const-string v1, "Offline"
++    invoke-virtual {v0, v1}, Lcom/navatics/app/framework/user/NvUser;->setNickName(Ljava/lang/String;)V
++    iput-object v0, p0, Lcom/navatics/app/framework/user/NvUserManager;->c:Lcom/navatics/app/framework/user/NvUser;
++
++    :cond_have
+     return-object v0
+ .end method
+ 
