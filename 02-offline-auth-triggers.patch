@@ -1,0 +1,375 @@
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+From: Navatics Offline Recovery <noreply@localhost>
+Date: Wed, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Offline: fire base+drone auth without a cloud user
+
+WHAT THIS PATCH DOES
+====================
+Lets the base (ground-station) and drone authentication actually fire when there
+is no logged-in cloud user.
+
+* framework/p.smali   -> method a(Lcom/navatics/app/framework/g;)V
+    This is doGroundStationAuthentication (the BASE/controller auth sender).
+    The original code did `if (NvUserManager.current() == null) return;` and
+    bailed with "no active user now", so it never sent the auth. It is rewritten
+    to skip that bail and send the ground-station auth map unconditionally, which
+    drives SPRc.verifyUid (base ownership check).
+
+* framework/g.smali   -> method a(Lcom/navatics/app/framework/s;)V
+    This is the DEVICE (drone) auth sender. It bailed the same way
+    ("handlerGNDSTAConnected, no active user now"). It is rewritten to proceed:
+    move the device entry into the AUTHENTICATING state and send the auth map,
+    which drives SPDevice.verifyUid (drone ownership check).
+
+WHY
+===
+Authentication used to require a cloud-cached user object that supplied the
+owner UID. That object no longer exists (no cloud, and the app's stored data was
+wiped). Without this patch verifyUid is simply never called and the device never
+authenticates. Patch 03 supplies the UID these now-firing checks verify against.
+---
+diff --git a/smali/com/navatics/app/framework/g.smali b/smali/com/navatics/app/framework/g.smali
+index 0b0840d..0667c60 100644
+--- a/smali/com/navatics/app/framework/g.smali
++++ b/smali/com/navatics/app/framework/g.smali
+@@ -651,191 +651,32 @@
+ .method private a(Lcom/navatics/app/framework/s;)V
+     .locals 4
+ 
+-    .line 352
+-    invoke-static {}, Lcom/navatics/app/framework/user/NvUserManager;->b()Lcom/navatics/app/framework/user/NvUserManager;
+-
+-    move-result-object v0
+-
+-    .line 353
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUserManager;->d()Lcom/navatics/app/framework/user/NvUser;
+-
+-    move-result-object v0
+-
+-    if-nez v0, :cond_0
+-
+-    .line 355
+-    sget-object p1, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    const-string v0, "handlerGNDSTAConnected, no active user now"
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    return-void
+-
+-    .line 359
+-    :cond_0
+-    invoke-virtual {p1}, Lcom/navatics/app/framework/s;->i()Lcom/navatics/robot/transport/NvDeviceInfo;
+-
+-    move-result-object v1
+-
+-    .line 360
+-    sget-object v2, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    const-string v3, "handleDeviceConnected new device"
+-
+-    invoke-virtual {v2, v3}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    .line 361
+-    sget-object v2, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    invoke-virtual {v1}, Lcom/navatics/robot/transport/NvDeviceInfo;->toString()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v2, v1}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    .line 363
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUser;->getSsUsrInfo()Lio/objectbox/relation/ToOne;
+-
+-    move-result-object v1
+-
+-    const/16 v2, 0xff
+-
+-    const v3, 0xff0001
+-
+-    if-nez v1, :cond_1
+-
+-    .line 364
+-    sget-object p1, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user not bind to sensethink account"
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    .line 365
+-    new-instance p1, Lcom/navatics/robot/transport/m;
+-
+-    const-string v0, "user not bind to sensethink account"
+-
+-    invoke-direct {p1, v2, v0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;)V
+-
+-    invoke-direct {p0, v3, p1}, Lcom/navatics/app/framework/g;->a(ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 370
+-    :cond_1
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUser;->getSsUsrInfo()Lio/objectbox/relation/ToOne;
+-
+-    move-result-object v0
+-
+-    invoke-virtual {v0}, Lio/objectbox/relation/ToOne;->getTarget()Ljava/lang/Object;
+-
+-    move-result-object v0
+-
+-    check-cast v0, Lcom/navatics/app/framework/user/SSUsrInfo;
+-
+-    if-nez v0, :cond_2
+-
+-    .line 372
+-    sget-object p1, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user not bind to sensethink account or db is corrupt."
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    .line 373
+-    new-instance p1, Lcom/navatics/robot/transport/m;
+-
+-    const-string v0, "user not bind to sensethink account or db is corrupt."
+-
+-    invoke-direct {p1, v2, v0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;)V
+-
+-    invoke-direct {p0, v3, p1}, Lcom/navatics/app/framework/g;->a(ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 378
+-    :cond_2
+-    iget-object v1, v0, Lcom/navatics/app/framework/user/SSUsrInfo;->uuid:Ljava/lang/String;
+-
+-    invoke-static {v1}, Lcom/navatics/robot/utils/o;->a(Ljava/lang/CharSequence;)Z
+-
+-    move-result v1
+-
+-    if-eqz v1, :cond_3
+-
+-    .line 379
+-    sget-object p1, Lcom/navatics/app/framework/g;->b:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user sensethink uuid is null"
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    .line 380
+-    new-instance p1, Lcom/navatics/robot/transport/m;
+-
+-    const-string v0, "user sensethink uuid is null."
+-
+-    invoke-direct {p1, v2, v0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;)V
+-
+-    invoke-direct {p0, v3, p1}, Lcom/navatics/app/framework/g;->a(ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 385
+-    :cond_3
+     iget-object v1, p0, Lcom/navatics/app/framework/g;->l:Ljava/util/HashMap;
+-
+     invoke-virtual {p1}, Lcom/navatics/app/framework/s;->i()Lcom/navatics/robot/transport/NvDeviceInfo;
+-
+     move-result-object v2
+-
+     invoke-virtual {v2}, Lcom/navatics/robot/transport/NvDeviceInfo;->getSerialNumber()Ljava/lang/String;
+-
+     move-result-object v2
+-
+     invoke-virtual {v1, v2}, Ljava/util/HashMap;->get(Ljava/lang/Object;)Ljava/lang/Object;
+-
+     move-result-object v1
+-
+     check-cast v1, Lcom/navatics/app/framework/v;
+-
+     if-eqz v1, :cond_4
+ 
+-    .line 390
+     invoke-virtual {v1}, Lcom/navatics/app/framework/v;->q()V
+-
+-    .line 392
+     iget-object v2, p0, Lcom/navatics/app/framework/g;->n:Ljava/util/List;
+-
+     invoke-interface {v2, v1}, Ljava/util/List;->add(Ljava/lang/Object;)Z
+ 
+-    .line 394
+     new-instance v1, Ljava/util/HashMap;
+-
+     invoke-direct {v1}, Ljava/util/HashMap;-><init>()V
+-
+     const-string v2, "uuid"
+-
+-    .line 395
+-    iget-object v0, v0, Lcom/navatics/app/framework/user/SSUsrInfo;->uuid:Ljava/lang/String;
+-
++    const-string v0, "offline"
+     invoke-interface {v1, v2, v0}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+-
+-    .line 396
+     invoke-virtual {p1, v1}, Lcom/navatics/app/framework/s;->a(Ljava/util/Map;)V
+-
+     return-void
+ 
+-    .line 387
+     :cond_4
+     new-instance p1, Ljava/lang/RuntimeException;
+-
+-    const-string v0, "wtf?! handleDeviceConnected can\'t find NvDeviceEntry"
+-
++    const-string v0, "wtf?! handleDeviceConnected can't find NvDeviceEntry"
+     invoke-direct {p1, v0}, Ljava/lang/RuntimeException;-><init>(Ljava/lang/String;)V
+-
+     throw p1
+ .end method
+ 
+diff --git a/smali/com/navatics/app/framework/p.smali b/smali/com/navatics/app/framework/p.smali
+index a40cde3..2f155d0 100644
+--- a/smali/com/navatics/app/framework/p.smali
++++ b/smali/com/navatics/app/framework/p.smali
+@@ -739,135 +739,19 @@
+ .end method
+ 
+ .method static a(Lcom/navatics/app/framework/g;)V
+-    .locals 4
+-
+-    .line 426
+-    invoke-static {}, Lcom/navatics/app/framework/user/NvUserManager;->b()Lcom/navatics/app/framework/user/NvUserManager;
+-
+-    move-result-object v0
+-
+-    .line 427
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUserManager;->d()Lcom/navatics/app/framework/user/NvUser;
+-
+-    move-result-object v0
+-
+-    if-nez v0, :cond_0
+-
+-    .line 429
+-    sget-object p0, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    const-string v0, "doGroundStationAuthentication, no active user now"
+-
+-    invoke-virtual {p0, v0}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    return-void
+-
+-    .line 433
+-    :cond_0
+-    invoke-virtual {p0}, Lcom/navatics/app/framework/g;->i()Lcom/navatics/robot/transport/NvDeviceInfo;
+-
+-    move-result-object v1
+-
+-    .line 434
+-    sget-object v2, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    const-string v3, "doGroundStationAuthentication remote plugin detected."
+-
+-    invoke-virtual {v2, v3}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    .line 435
+-    sget-object v2, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    invoke-virtual {v1}, Lcom/navatics/robot/transport/NvDeviceInfo;->toString()Ljava/lang/String;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v2, v1}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    .line 437
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUser;->getSsUsrInfo()Lio/objectbox/relation/ToOne;
+-
+-    move-result-object v1
+-
+-    if-nez v1, :cond_1
+-
+-    .line 438
+-    sget-object p0, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user not bind to sensethink account"
+-
+-    invoke-virtual {p0, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    return-void
+-
+-    .line 443
+-    :cond_1
+-    invoke-virtual {v0}, Lcom/navatics/app/framework/user/NvUser;->getSsUsrInfo()Lio/objectbox/relation/ToOne;
+-
+-    move-result-object v0
+-
+-    invoke-virtual {v0}, Lio/objectbox/relation/ToOne;->getTarget()Ljava/lang/Object;
+-
+-    move-result-object v0
+-
+-    check-cast v0, Lcom/navatics/app/framework/user/SSUsrInfo;
+-
+-    if-nez v0, :cond_2
+-
+-    .line 445
+-    sget-object p0, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user not bind to sensethink account or db is corrupt."
+-
+-    invoke-virtual {p0, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    return-void
+-
+-    .line 449
+-    :cond_2
+-    iget-object v1, v0, Lcom/navatics/app/framework/user/SSUsrInfo;->uuid:Ljava/lang/String;
+-
+-    invoke-static {v1}, Lcom/navatics/robot/utils/o;->a(Ljava/lang/CharSequence;)Z
+-
+-    move-result v1
+-
+-    if-eqz v1, :cond_3
+-
+-    .line 450
+-    sget-object p0, Lcom/navatics/app/framework/p;->a:Lorg/apache/log4j/k;
+-
+-    const-string v0, "user sensethink uuid is null"
+-
+-    invoke-virtual {p0, v0}, Lorg/apache/log4j/k;->d(Ljava/lang/Object;)V
+-
+-    return-void
+-
+-    .line 454
+-    :cond_3
+-    invoke-static {}, Lcom/navatics/app/framework/user/NvUserManager;->b()Lcom/navatics/app/framework/user/NvUserManager;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {v1}, Lcom/navatics/app/framework/user/NvUserManager;->d()Lcom/navatics/app/framework/user/NvUser;
+-
+-    move-result-object v1
+-
+-    invoke-virtual {p0, v1}, Lcom/navatics/app/framework/g;->a(Lcom/navatics/app/framework/user/NvUser;)V
++    .locals 3
+ 
+-    .line 456
+-    new-instance v1, Ljava/util/HashMap;
++    new-instance v0, Ljava/util/HashMap;
+ 
+-    invoke-direct {v1}, Ljava/util/HashMap;-><init>()V
++    invoke-direct {v0}, Ljava/util/HashMap;-><init>()V
+ 
+-    const-string v2, "uuid"
++    const-string v1, "uuid"
+ 
+-    .line 457
+-    iget-object v0, v0, Lcom/navatics/app/framework/user/SSUsrInfo;->uuid:Ljava/lang/String;
++    const-string v2, "offline"
+ 
+-    invoke-interface {v1, v2, v0}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
++    invoke-interface {v0, v1, v2}, Ljava/util/Map;->put(Ljava/lang/Object;Ljava/lang/Object;)Ljava/lang/Object;
+ 
+-    .line 458
+-    invoke-virtual {p0, v1}, Lcom/navatics/app/framework/g;->a(Ljava/util/Map;)V
++    invoke-virtual {p0, v0}, Lcom/navatics/app/framework/g;->a(Ljava/util/Map;)V
+ 
+     return-void
+ .end method

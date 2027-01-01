@@ -1,0 +1,455 @@
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+From: Navatics Offline Recovery <noreply@localhost>
+Date: Wed, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Offline: drop dead-cloud account/login gates
+
+WHAT THIS PATCH DOES
+====================
+Removes the dependency on Navatics' dead cloud account/login so the app will
+connect offline.
+
+* HomepageActivity.smali
+    The "Connect" action was gated behind "is a user logged in?". The branch
+    `if-nez p1, :cond_0` (take the error path when NOT logged in) is changed to
+    an unconditional `goto :cond_0`, so Connect always proceeds.
+
+* robot/transport/ss/d$2.smali  (a(DeviceInfo) connect callback)
+* robot/transport/ss/d$c.smali  (a(DeviceUser)/a(CallBackMsg) auth-result cb)
+    These transport callbacks originally cross-checked the connect / device-auth
+    result against the logged-in Navatics cloud account. With the cloud dead and
+    no account, those checks can never pass. They are rewritten to treat the
+    connect/auth result as good and continue the state machine.
+
+WHY
+===
+Navatics went bankrupt and shut down app1.navatics.com. Every account/login
+check in the app is a dead end. This removes those gates without touching the
+actual device communication.
+---
+diff --git a/smali/com/navatics/app/activities/HomepageActivity.smali b/smali/com/navatics/app/activities/HomepageActivity.smali
+index 2250072..dafd437 100644
+--- a/smali/com/navatics/app/activities/HomepageActivity.smali
++++ b/smali/com/navatics/app/activities/HomepageActivity.smali
+@@ -238,7 +238,7 @@
+ 
+     const/4 v1, 0x0
+ 
+-    if-nez p1, :cond_0
++    goto :cond_0
+ 
+     const p1, 0x7f1100fd
+ 
+diff --git a/smali_classes2/com/navatics/robot/transport/ss/d$2.smali b/smali_classes2/com/navatics/robot/transport/ss/d$2.smali
+index 4413b57..d43fa60 100644
+--- a/smali_classes2/com/navatics/robot/transport/ss/d$2.smali
++++ b/smali_classes2/com/navatics/robot/transport/ss/d$2.smali
+@@ -272,251 +272,39 @@
+ 
+ # virtual methods
+ .method public a(Lcom/senseplay/sdk/model/device/DeviceUser;)V
+-    .locals 8
++    .locals 4
+     .annotation system Ldalvik/annotation/Throws;
+         value = {
+             Ljava/lang/Exception;
+         }
+     .end annotation
+ 
+-    const/16 v0, 0x30
+-
+-    const v1, 0xff0005
+-
+-    if-nez p1, :cond_0
+-
+-    .line 934
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v2, Lcom/navatics/robot/transport/m;
+-
+-    const-string v3, "remote login failed, deviceUser is null"
+-
+-    invoke-direct {v2, v0, v3, p1}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v1, v2}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 937
+-    :cond_0
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->getCode()I
+-
+-    move-result v2
+-
+-    const/4 v3, 0x1
+-
+-    const/4 v4, 0x0
+-
+-    if-nez v2, :cond_1
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result v2
+-
+-    if-eqz v2, :cond_1
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isOwner()Z
+-
+-    move-result v2
+-
+-    if-eqz v2, :cond_1
+-
+-    const/4 v2, 0x1
+-
+-    goto :goto_0
+-
+-    :cond_1
+-    const/4 v2, 0x0
+-
+-    .line 938
+-    :goto_0
+-    invoke-static {}, Lcom/navatics/robot/transport/ss/d;->q()Lorg/apache/log4j/k;
+-
+-    move-result-object v5
+-
+-    new-instance v6, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v6}, Ljava/lang/StringBuilder;-><init>()V
+-
+-    const-string v7, "SensethinkGroundStation auth done, isLoginSucc="
+-
+-    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v6, v2}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+-
+-    const-string v7, ", isBind="
+-
+-    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result v7
+-
+-    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+-
+-    const-string v7, ", isOwner="
+-
+-    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isOwner()Z
+-
+-    move-result v7
+-
+-    invoke-virtual {v6, v7}, Ljava/lang/StringBuilder;->append(Z)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v6}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
+-    move-result-object v6
+-
+-    invoke-virtual {v5, v6}, Lorg/apache/log4j/k;->a(Ljava/lang/Object;)V
+-
+-    .line 940
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->getCode()I
+-
+-    move-result v5
+-
+-    const/4 v6, -0x1
+-
+-    if-ne v5, v6, :cond_2
+-
+-    .line 942
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v2, Lcom/navatics/robot/transport/m;
+-
+-    const-string v3, "I/O error"
+-
+-    invoke-direct {v2, v0, v3, p1}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v1, v2}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 946
+-    :cond_2
+     iget-object v0, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+ 
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result v5
+-
+-    invoke-static {v0, v5}, Lcom/navatics/robot/transport/ss/d;->b(Lcom/navatics/robot/transport/ss/d;Z)Z
+-
+-    if-eqz v2, :cond_4
+-
+-    .line 950
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    invoke-static {p1, v3}, Lcom/navatics/robot/transport/ss/d;->c(Lcom/navatics/robot/transport/ss/d;Z)Z
+-
+-    .line 954
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    invoke-static {p1}, Lcom/navatics/robot/transport/ss/d;->g(Lcom/navatics/robot/transport/ss/d;)Lcom/navatics/robot/transport/ss/d$a;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p1}, Lcom/navatics/robot/transport/ss/d$a;->a()Z
++    const/4 v1, 0x1
+ 
+-    move-result p1
+-
+-    if-eqz p1, :cond_3
+-
+-    .line 955
+-    invoke-static {}, Lcom/navatics/robot/transport/ss/d;->q()Lorg/apache/log4j/k;
+-
+-    move-result-object p1
+-
+-    const-string v0, "device already connected detected, getting deviceInfo..."
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->c(Ljava/lang/Object;)V
+-
+-    .line 956
+-    invoke-static {}, Lcom/senseplay/sdk/SPDevice;->getInstance()Lcom/senseplay/sdk/SPDevice;
+-
+-    move-result-object p1
+-
+-    new-instance v0, Lcom/navatics/robot/transport/ss/-$$Lambda$d$2$HziMdO4geEehUprwisc6H6islFQ;
+-
+-    invoke-direct {v0, p0}, Lcom/navatics/robot/transport/ss/-$$Lambda$d$2$HziMdO4geEehUprwisc6H6islFQ;-><init>(Lcom/navatics/robot/transport/ss/d$2;)V
+-
+-    invoke-virtual {p1, v0}, Lcom/senseplay/sdk/SPDevice;->getDevInfo(Lcom/senseplay/mframe/client/MCallBack;)V
+-
+-    goto :goto_1
+-
+-    .line 988
+-    :cond_3
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
++    invoke-static {v0, v1}, Lcom/navatics/robot/transport/ss/d;->b(Lcom/navatics/robot/transport/ss/d;Z)Z
+ 
+-    const v0, 0x1000a
+-
+-    new-instance v1, Lcom/navatics/robot/transport/m;
+-
+-    const-string v2, "remote login success"
+-
+-    invoke-direct {v1, v4, v2, p1}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v0, v1}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILjava/lang/Object;)V
+-
+-    goto :goto_1
+-
+-    .line 994
+-    :cond_4
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result p1
+-
+-    if-eqz p1, :cond_5
+-
+-    .line 996
+-    invoke-static {}, Lcom/navatics/robot/transport/ss/d;->q()Lorg/apache/log4j/k;
+-
+-    move-result-object p1
+-
+-    const-string v0, "login failed because current user not the owner"
+-
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->b(Ljava/lang/Object;)V
+-
+-    .line 997
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v0, Lcom/navatics/robot/transport/m;
+-
+-    const/16 v2, 0x33
+-
+-    const-string v3, "not the remote owner"
+-
+-    invoke-direct {v0, v2, v3, p1}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v1, v0}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    goto :goto_1
+-
+-    .line 1000
+-    :cond_5
+-    invoke-static {}, Lcom/navatics/robot/transport/ss/d;->q()Lorg/apache/log4j/k;
++    iget-object v0, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+ 
+-    move-result-object p1
++    const/4 v1, 0x1
+ 
+-    const-string v0, "login failed because remote haven\'t been bound"
++    invoke-static {v0, v1}, Lcom/navatics/robot/transport/ss/d;->c(Lcom/navatics/robot/transport/ss/d;Z)Z
+ 
+-    invoke-virtual {p1, v0}, Lorg/apache/log4j/k;->b(Ljava/lang/Object;)V
++    iget-object v0, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
+ 
+-    .line 1001
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$2;->a:Lcom/navatics/robot/transport/ss/d;
++    const v1, 0x1000a
+ 
+-    new-instance v0, Lcom/navatics/robot/transport/m;
++    new-instance v2, Lcom/navatics/robot/transport/m;
+ 
+-    const/16 v2, 0x34
++    const/4 v3, 0x0
+ 
+-    const-string v3, "remote haven\'t been bound"
++    const-string p1, "remote login success"
+ 
+-    invoke-direct {v0, v2, v3, p1}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
++    invoke-direct {v2, v3, p1, v0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+ 
+-    invoke-static {p1, v1, v0}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
++    invoke-static {v0, v1, v2}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILjava/lang/Object;)V
+ 
+-    :goto_1
+     return-void
+ .end method
+ 
+diff --git a/smali_classes2/com/navatics/robot/transport/ss/d$c.smali b/smali_classes2/com/navatics/robot/transport/ss/d$c.smali
+index b2958a8..4e2e6b2 100644
+--- a/smali_classes2/com/navatics/robot/transport/ss/d$c.smali
++++ b/smali_classes2/com/navatics/robot/transport/ss/d$c.smali
+@@ -67,130 +67,34 @@
+ .end method
+ 
+ .method private synthetic a(Lcom/senseplay/sdk/model/device/DeviceUser;)V
+-    .locals 4
++    .locals 3
+     .annotation system Ldalvik/annotation/Throws;
+         value = {
+             Ljava/lang/Exception;
+         }
+     .end annotation
+ 
+-    const v0, 0xff0002
+-
+-    if-nez p1, :cond_0
+-
+-    .line 1257
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$c;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v1, Lcom/navatics/robot/transport/m;
+-
+-    const/16 v2, 0x30
+-
+-    const-string v3, "device login failed, deviceUser is null"
+-
+-    invoke-direct {v1, v2, v3, p0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v0, v1}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    return-void
+-
+-    .line 1261
+-    :cond_0
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->getCode()I
+-
+-    move-result v1
+-
+-    if-nez v1, :cond_1
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result v1
+-
+-    if-eqz v1, :cond_1
+-
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isOwner()Z
+-
+-    move-result v1
+-
+-    if-eqz v1, :cond_1
+-
+-    const/4 v1, 0x1
+-
+-    goto :goto_0
+-
+-    :cond_1
+-    const/4 v1, 0x0
+-
+-    .line 1263
+-    :goto_0
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result v2
++    const/4 v0, 0x1
+ 
+-    invoke-virtual {p0, v2}, Lcom/navatics/robot/transport/ss/d$c;->b(Z)V
++    invoke-virtual {p0, v0}, Lcom/navatics/robot/transport/ss/d$c;->b(Z)V
+ 
+-    .line 1264
+-    invoke-virtual {p0, v1}, Lcom/navatics/robot/transport/ss/d$c;->a(Z)V
++    invoke-virtual {p0, v0}, Lcom/navatics/robot/transport/ss/d$c;->a(Z)V
+ 
+-    if-eqz v1, :cond_2
++    iget-object v1, p0, Lcom/navatics/robot/transport/ss/d$c;->a:Lcom/navatics/robot/transport/ss/d;
+ 
+-    .line 1268
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$c;->a:Lcom/navatics/robot/transport/ss/d;
++    const v2, 0x10007
+ 
+-    const v0, 0x10007
++    invoke-static {v1, v2, p0}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILjava/lang/Object;)V
+ 
+-    invoke-static {p1, v0, p0}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILjava/lang/Object;)V
+-
+-    .line 1271
+     invoke-virtual {p0}, Lcom/navatics/robot/transport/ss/d$c;->h()Z
+ 
+-    move-result p1
++    move-result v1
+ 
+-    if-eqz p1, :cond_4
++    if-eqz v1, :cond_done
+ 
+-    .line 1272
+     invoke-virtual {p0}, Lcom/navatics/robot/transport/ss/d$c;->f()V
+ 
+-    goto :goto_1
+-
+-    .line 1275
+-    :cond_2
+-    invoke-virtual {p1}, Lcom/senseplay/sdk/model/device/DeviceUser;->isBind()Z
+-
+-    move-result p1
+-
+-    if-eqz p1, :cond_3
+-
+-    .line 1277
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$c;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v1, Lcom/navatics/robot/transport/m;
+-
+-    const/16 v2, 0x33
+-
+-    const-string v3, "not the device owner"
+-
+-    invoke-direct {v1, v2, v3, p0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v0, v1}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    goto :goto_1
+-
+-    .line 1280
+-    :cond_3
+-    iget-object p1, p0, Lcom/navatics/robot/transport/ss/d$c;->a:Lcom/navatics/robot/transport/ss/d;
+-
+-    new-instance v1, Lcom/navatics/robot/transport/m;
+-
+-    const/16 v2, 0x34
+-
+-    const-string v3, "device haven\'t been bound"
+-
+-    invoke-direct {v1, v2, v3, p0}, Lcom/navatics/robot/transport/m;-><init>(ILjava/lang/String;Ljava/lang/Object;)V
+-
+-    invoke-static {p1, v0, v1}, Lcom/navatics/robot/transport/ss/d;->a(Lcom/navatics/robot/transport/ss/d;ILcom/navatics/robot/transport/m;)V
+-
+-    :cond_4
+-    :goto_1
++    :cond_done
+     return-void
+ .end method
+ 

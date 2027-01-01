@@ -1,0 +1,485 @@
+From 1111111111111111111111111111111111111111 Mon Sep 17 00:00:00 2001
+From: Navatics Offline Recovery <noreply@localhost>
+Date: Wed, 1 Jan 2027 00:00:00 +0000
+Subject: [PATCH] Core: offline 32-byte owner re-bind + verify-first
+
+WHAT THIS PATCH DOES  (the core repair)
+=======================================
+Makes THIS app/phone the legitimate owner of the base and drone, offline.
+
+Background: the base AND the drone each store a 32-byte "owner UID" in their
+non-volatile memory and enforce it in firmware over the radio link. The firmware
+rejects any UID that is not exactly 32 bytes with error code 9 ("data length
+error"); code 15 is the real "not owner" code; code 5 is "not activated". The
+dead cloud used to hand the app the correct owner UID; it is now unrecoverable.
+
+* senseplay/sdk/SPRc.smali     -> verifyUid(String, MCallBack)   [base/controller]
+* senseplay/sdk/SPDevice.smali -> verifyUid(String, MCallBack)   [drone]
+    Rewritten to ignore the (now meaningless) passed-in uuid and instead present
+    a fixed 32-byte owner UID we control:
+        navaticsrepair000000000000000001
+    It issues RequestUidVerify(thatUID) and then hands off to a HEAL listener.
+
+* senseplay/sdk/SPRc$HEAL.smali / SPDevice$HEAL.smali   (NEW)
+    Verify-FIRST logic. Reads the verify result:
+      - already owner (code 0 or 12)  -> build an owner DeviceUser and call back
+                                         success. NO write to the hardware.
+      - anything else                 -> the hardware isn't ours yet, so issue
+                                         ChangeUid(ourUID, serial) to (re)bind it,
+                                         then hand off to REBIND.
+
+    The serial used as the rebind authorisation is NOT hard-coded. It is read at
+    runtime from the public static field `SPDevice.curSn`, which the stock app
+    itself fills from the device's own broadcast serial in SPSearch.deviceLink().
+    So the patch carries no unit-specific value and works on any MITO as-is.
+    The controller link can come up before curSn is populated; in that case the
+    heal re-posts itself via HandleOpe.postWriteDelayed and retries once ready --
+    self-healing, with no busy loop.
+
+* senseplay/sdk/SPRc$REBIND.smali / SPDevice$REBIND.smali   (NEW)
+    After a ChangeUid rebind: re-run RequestUidVerify(ourUID) and deliver the
+    result through the app's original result listener (SPRc$2 / SPDevice$3).
+
+NET EFFECT
+==========
+On first connect the hardware is rebound to our 32-byte UID (ChangeUid returns
+rel=0). That binding persists in NVM. On every connect afterward the verify
+succeeds immediately with no write (self-healing, no flash wear). This is why
+the app now reaches DEVICE_STATE_AUTHENTICATED and streams live video offline.
+
+CUSTOMIZE
+=========
+The owner UID string "navaticsrepair000000000000000001" appears in the verifyUid
+and HEAL files. It must be EXACTLY 32 bytes (ASCII). You can change it to any
+other 32-byte value if you like, but you do not have to -- any value works as
+long as it is used consistently.
+
+You do NOT need to edit any drone serial: it is detected at runtime from the
+device itself (SPDevice.curSn), so the same patch applies unchanged to any MITO.
+---
+diff --git a/smali_classes2/com/senseplay/sdk/SPDevice$HEAL.smali b/smali_classes2/com/senseplay/sdk/SPDevice$HEAL.smali
+new file mode 100644
+index 0000000..adf7f2c
+--- /dev/null
++++ b/smali_classes2/com/senseplay/sdk/SPDevice$HEAL.smali
+@@ -0,0 +1,81 @@
++.class Lcom/senseplay/sdk/SPDevice$HEAL;
++.super Ljava/lang/Object;
++.source "SPDevice.java"
++
++.implements Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;
++
++.field final synthetic this$0:Lcom/senseplay/sdk/SPDevice;
++.field final synthetic val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++
++.method constructor <init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
++    .locals 0
++    iput-object p1, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->this$0:Lcom/senseplay/sdk/SPDevice;
++    iput-object p2, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
++    return-void
++.end method
++
++.method public run()V
++    .locals 5
++
++    # Read the drone's ownership state over the RF link.
++    iget-object v0, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->this$0:Lcom/senseplay/sdk/SPDevice;
++    invoke-static {v0}, Lcom/senseplay/sdk/SPDevice;->access$000(Lcom/senseplay/sdk/SPDevice;)Lcom/adapt/SPM_Device;
++    move-result-object v0
++    invoke-virtual {v0}, Lcom/adapt/SPM_Device;->GetUidVerifyRel()I
++    move-result v0
++
++    # 0 and 0xC (12) both mean "you are the owner" -> nothing to write.
++    if-eqz v0, :cond_owner
++    const/16 v1, 0xc
++    if-eq v0, v1, :cond_owner
++
++    # Not owner yet: rebind. The serial used as the rebind authorisation is
++    # the drone's OWN serial, read at runtime from SPDevice.curSn -- the same
++    # static field the stock app fills from the device's broadcast in
++    # SPSearch.deviceLink(). No serial is hard-coded here.
++    sget-object v1, Lcom/senseplay/sdk/SPDevice;->curSn:Ljava/lang/String;
++    invoke-static {v1}, Lcom/senseplay/sdk/tool/SPUtilTool;->isNull(Ljava/lang/String;)Z
++    move-result v4
++
++    # curSn is set at deviceLink, before the drone verify, so it is normally
++    # ready here. Guard anyway: if not ready, re-post via the SDK's own write
++    # queue and retry -- self-healing, no busy loop.
++    if-nez v4, :sn_retry
++
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
++    move-result-object v0
++    sget-object v1, Lcom/senseplay/sdk/SPDevice;->curSn:Ljava/lang/String;
++    invoke-virtual {v1}, Ljava/lang/String;->getBytes()[B
++    move-result-object v1
++    iget-object v2, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->this$0:Lcom/senseplay/sdk/SPDevice;
++    invoke-static {v2}, Lcom/senseplay/sdk/SPDevice;->access$000(Lcom/senseplay/sdk/SPDevice;)Lcom/adapt/SPM_Device;
++    move-result-object v2
++    invoke-virtual {v2, v0, v1}, Lcom/adapt/SPM_Device;->ChangeUid([B[B)I
++    new-instance v0, Lcom/senseplay/sdk/SPDevice$REBIND;
++    iget-object v1, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->this$0:Lcom/senseplay/sdk/SPDevice;
++    iget-object v2, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {v0, v1, v2}, Lcom/senseplay/sdk/SPDevice$REBIND;-><init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++
++    :sn_retry
++    invoke-static {p0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++
++    # Already owner: report bound+owner to the app with no write.
++    :cond_owner
++    new-instance v0, Lcom/senseplay/sdk/model/device/DeviceUser;
++    invoke-direct {v0}, Lcom/senseplay/sdk/model/device/DeviceUser;-><init>()V
++    const/4 v1, 0x0
++    invoke-virtual {v0, v1}, Lcom/senseplay/sdk/model/device/DeviceUser;->setCode(I)V
++    iget-object v2, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->this$0:Lcom/senseplay/sdk/SPDevice;
++    const/4 v3, 0x1
++    invoke-static {v2, v3}, Lcom/senseplay/sdk/SPDevice;->access$202(Lcom/senseplay/sdk/SPDevice;Z)Z
++    invoke-virtual {v0, v3}, Lcom/senseplay/sdk/model/device/DeviceUser;->setBind(Z)V
++    invoke-virtual {v0, v3}, Lcom/senseplay/sdk/model/device/DeviceUser;->setOwner(Z)V
++    iget-object v1, p0, Lcom/senseplay/sdk/SPDevice$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-interface {v1, v0}, Lcom/senseplay/mframe/client/MCallBack;->onResult(Ljava/lang/Object;)V
++    return-void
++.end method
+diff --git a/smali_classes2/com/senseplay/sdk/SPDevice$REBIND.smali b/smali_classes2/com/senseplay/sdk/SPDevice$REBIND.smali
+new file mode 100644
+index 0000000..9095b75
+--- /dev/null
++++ b/smali_classes2/com/senseplay/sdk/SPDevice$REBIND.smali
+@@ -0,0 +1,48 @@
++.class Lcom/senseplay/sdk/SPDevice$REBIND;
++.super Ljava/lang/Object;
++.source "SPDevice.java"
++
++.implements Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;
++
++.field final synthetic this$0:Lcom/senseplay/sdk/SPDevice;
++.field final synthetic val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++
++.method constructor <init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
++    .locals 0
++    iput-object p1, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->this$0:Lcom/senseplay/sdk/SPDevice;
++    iput-object p2, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
++    return-void
++.end method
++
++.method public run()V
++    .locals 4
++    iget-object v0, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->this$0:Lcom/senseplay/sdk/SPDevice;
++    invoke-static {v0}, Lcom/senseplay/sdk/SPDevice;->access$000(Lcom/senseplay/sdk/SPDevice;)Lcom/adapt/SPM_Device;
++    move-result-object v0
++    invoke-virtual {v0}, Lcom/adapt/SPM_Device;->GetUidChangeRel()I
++    move-result v0
++    new-instance v1, Ljava/lang/StringBuilder;
++    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
++    const-string v2, "CHANGEUID dev rel="
++    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
++    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
++    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
++    move-result-object v1
++    invoke-static {v1}, Lcom/senseplay/sdk/log/SPDebug;->d(Ljava/lang/String;)V
++
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
++    move-result-object v0
++    iget-object v1, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->this$0:Lcom/senseplay/sdk/SPDevice;
++    invoke-static {v1}, Lcom/senseplay/sdk/SPDevice;->access$000(Lcom/senseplay/sdk/SPDevice;)Lcom/adapt/SPM_Device;
++    move-result-object v1
++    invoke-virtual {v1, v0}, Lcom/adapt/SPM_Device;->RequestUidVerify([B)I
++
++    new-instance v0, Lcom/senseplay/sdk/SPDevice$3;
++    iget-object v1, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->this$0:Lcom/senseplay/sdk/SPDevice;
++    iget-object v2, p0, Lcom/senseplay/sdk/SPDevice$REBIND;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {v0, v1, v2}, Lcom/senseplay/sdk/SPDevice$3;-><init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++.end method
+diff --git a/smali_classes2/com/senseplay/sdk/SPDevice.smali b/smali_classes2/com/senseplay/sdk/SPDevice.smali
+index ec0b4cb..1f933f1 100644
+--- a/smali_classes2/com/senseplay/sdk/SPDevice.smali
++++ b/smali_classes2/com/senseplay/sdk/SPDevice.smali
+@@ -920,7 +920,7 @@
+ .end method
+ 
+ .method public verifyUid(Ljava/lang/String;Lcom/senseplay/mframe/client/MCallBack;)V
+-    .locals 2
++    .locals 3
+     .annotation system Ldalvik/annotation/Signature;
+         value = {
+             "(",
+@@ -931,51 +931,14 @@
+         }
+     .end annotation
+ 
+-    .line 133
+-    new-instance v0, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+-
+-    const-string v1, "verifyUid device uid:"
+-
+-    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
+     move-result-object v0
++    iget-object v1, p0, Lcom/senseplay/sdk/SPDevice;->spm_device:Lcom/adapt/SPM_Device;
++    invoke-virtual {v1, v0}, Lcom/adapt/SPM_Device;->RequestUidVerify([B)I
+ 
+-    invoke-static {v0}, Lcom/senseplay/sdk/log/SPDebug;->d(Ljava/lang/String;)V
+-
+-    .line 134
+-    invoke-virtual {p1}, Ljava/lang/String;->getBytes()[B
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/Hex16;->encodeHexStr([B)Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p1}, Ljava/lang/String;->toCharArray()[C
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/Hex16;->decodeHex([C)[B
+-
+-    move-result-object p1
+-
+-    .line 135
+-    iget-object v0, p0, Lcom/senseplay/sdk/SPDevice;->spm_device:Lcom/adapt/SPM_Device;
+-
+-    invoke-virtual {v0, p1}, Lcom/adapt/SPM_Device;->RequestUidVerify([B)I
+-
+-    .line 136
+-    new-instance p1, Lcom/senseplay/sdk/SPDevice$3;
+-
+-    invoke-direct {p1, p0, p2}, Lcom/senseplay/sdk/SPDevice$3;-><init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
+-
++    new-instance v0, Lcom/senseplay/sdk/SPDevice$HEAL;
++    invoke-direct {v0, p0, p2}, Lcom/senseplay/sdk/SPDevice$HEAL;-><init>(Lcom/senseplay/sdk/SPDevice;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
+     return-void
+ .end method
+diff --git a/smali_classes2/com/senseplay/sdk/SPRc$HEAL.smali b/smali_classes2/com/senseplay/sdk/SPRc$HEAL.smali
+new file mode 100644
+index 0000000..4ebcf7f
+--- /dev/null
++++ b/smali_classes2/com/senseplay/sdk/SPRc$HEAL.smali
+@@ -0,0 +1,81 @@
++.class Lcom/senseplay/sdk/SPRc$HEAL;
++.super Ljava/lang/Object;
++.source "SPRc.java"
++
++.implements Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;
++
++.field final synthetic this$0:Lcom/senseplay/sdk/SPRc;
++.field final synthetic val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++
++.method constructor <init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
++    .locals 0
++    iput-object p1, p0, Lcom/senseplay/sdk/SPRc$HEAL;->this$0:Lcom/senseplay/sdk/SPRc;
++    iput-object p2, p0, Lcom/senseplay/sdk/SPRc$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
++    return-void
++.end method
++
++.method public run()V
++    .locals 5
++
++    # Read the controller's ownership state over the RF link.
++    iget-object v0, p0, Lcom/senseplay/sdk/SPRc$HEAL;->this$0:Lcom/senseplay/sdk/SPRc;
++    invoke-static {v0}, Lcom/senseplay/sdk/SPRc;->access$000(Lcom/senseplay/sdk/SPRc;)Lcom/adapt/SPM_Rc;
++    move-result-object v0
++    invoke-virtual {v0}, Lcom/adapt/SPM_Rc;->GetUidVerifyRel()B
++    move-result v0
++
++    # 0 and 0xC (12) both mean "you are the owner" -> nothing to write.
++    if-eqz v0, :cond_owner
++    const/16 v1, 0xc
++    if-eq v0, v1, :cond_owner
++
++    # Not owner yet: rebind. The serial used as the rebind authorisation is
++    # the device's OWN serial, read at runtime from SPDevice.curSn -- the same
++    # static field the stock app fills from the device's broadcast in
++    # SPSearch.deviceLink(). No serial is hard-coded here.
++    sget-object v1, Lcom/senseplay/sdk/SPDevice;->curSn:Ljava/lang/String;
++    invoke-static {v1}, Lcom/senseplay/sdk/tool/SPUtilTool;->isNull(Ljava/lang/String;)Z
++    move-result v4
++
++    # The controller link can come up before the drone link has populated
++    # curSn. If it is not ready yet, re-post this same heal via the SDK's own
++    # write queue and try again shortly -- self-healing, no busy loop.
++    if-nez v4, :sn_retry
++
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
++    move-result-object v0
++    sget-object v1, Lcom/senseplay/sdk/SPDevice;->curSn:Ljava/lang/String;
++    invoke-virtual {v1}, Ljava/lang/String;->getBytes()[B
++    move-result-object v1
++    iget-object v2, p0, Lcom/senseplay/sdk/SPRc$HEAL;->this$0:Lcom/senseplay/sdk/SPRc;
++    invoke-static {v2}, Lcom/senseplay/sdk/SPRc;->access$000(Lcom/senseplay/sdk/SPRc;)Lcom/adapt/SPM_Rc;
++    move-result-object v2
++    invoke-virtual {v2, v0, v1}, Lcom/adapt/SPM_Rc;->ChangeUid([B[B)I
++    new-instance v0, Lcom/senseplay/sdk/SPRc$REBIND;
++    iget-object v1, p0, Lcom/senseplay/sdk/SPRc$HEAL;->this$0:Lcom/senseplay/sdk/SPRc;
++    iget-object v2, p0, Lcom/senseplay/sdk/SPRc$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {v0, v1, v2}, Lcom/senseplay/sdk/SPRc$REBIND;-><init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++
++    :sn_retry
++    invoke-static {p0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++
++    # Already owner: report bound+owner to the app with no write.
++    :cond_owner
++    new-instance v0, Lcom/senseplay/sdk/model/device/DeviceUser;
++    invoke-direct {v0}, Lcom/senseplay/sdk/model/device/DeviceUser;-><init>()V
++    const/4 v1, 0x0
++    invoke-virtual {v0, v1}, Lcom/senseplay/sdk/model/device/DeviceUser;->setCode(I)V
++    iget-object v2, p0, Lcom/senseplay/sdk/SPRc$HEAL;->this$0:Lcom/senseplay/sdk/SPRc;
++    const/4 v3, 0x1
++    invoke-static {v2, v3}, Lcom/senseplay/sdk/SPRc;->access$202(Lcom/senseplay/sdk/SPRc;Z)Z
++    invoke-virtual {v0, v3}, Lcom/senseplay/sdk/model/device/DeviceUser;->setBind(Z)V
++    invoke-virtual {v0, v3}, Lcom/senseplay/sdk/model/device/DeviceUser;->setOwner(Z)V
++    iget-object v1, p0, Lcom/senseplay/sdk/SPRc$HEAL;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-interface {v1, v0}, Lcom/senseplay/mframe/client/MCallBack;->onResult(Ljava/lang/Object;)V
++    return-void
++.end method
+diff --git a/smali_classes2/com/senseplay/sdk/SPRc$REBIND.smali b/smali_classes2/com/senseplay/sdk/SPRc$REBIND.smali
+new file mode 100644
+index 0000000..df456cc
+--- /dev/null
++++ b/smali_classes2/com/senseplay/sdk/SPRc$REBIND.smali
+@@ -0,0 +1,48 @@
++.class Lcom/senseplay/sdk/SPRc$REBIND;
++.super Ljava/lang/Object;
++.source "SPRc.java"
++
++.implements Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;
++
++.field final synthetic this$0:Lcom/senseplay/sdk/SPRc;
++.field final synthetic val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++
++.method constructor <init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
++    .locals 0
++    iput-object p1, p0, Lcom/senseplay/sdk/SPRc$REBIND;->this$0:Lcom/senseplay/sdk/SPRc;
++    iput-object p2, p0, Lcom/senseplay/sdk/SPRc$REBIND;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {p0}, Ljava/lang/Object;-><init>()V
++    return-void
++.end method
++
++.method public run()V
++    .locals 4
++    iget-object v0, p0, Lcom/senseplay/sdk/SPRc$REBIND;->this$0:Lcom/senseplay/sdk/SPRc;
++    invoke-static {v0}, Lcom/senseplay/sdk/SPRc;->access$000(Lcom/senseplay/sdk/SPRc;)Lcom/adapt/SPM_Rc;
++    move-result-object v0
++    invoke-virtual {v0}, Lcom/adapt/SPM_Rc;->ChangeUidRel()I
++    move-result v0
++    new-instance v1, Ljava/lang/StringBuilder;
++    invoke-direct {v1}, Ljava/lang/StringBuilder;-><init>()V
++    const-string v2, "CHANGEUID rc rel="
++    invoke-virtual {v1, v2}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
++    invoke-virtual {v1, v0}, Ljava/lang/StringBuilder;->append(I)Ljava/lang/StringBuilder;
++    invoke-virtual {v1}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
++    move-result-object v1
++    invoke-static {v1}, Lcom/senseplay/sdk/log/SPDebug;->d(Ljava/lang/String;)V
++
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
++    move-result-object v0
++    iget-object v1, p0, Lcom/senseplay/sdk/SPRc$REBIND;->this$0:Lcom/senseplay/sdk/SPRc;
++    invoke-static {v1}, Lcom/senseplay/sdk/SPRc;->access$000(Lcom/senseplay/sdk/SPRc;)Lcom/adapt/SPM_Rc;
++    move-result-object v1
++    invoke-virtual {v1, v0}, Lcom/adapt/SPM_Rc;->RequestUidVerify([B)I
++
++    new-instance v0, Lcom/senseplay/sdk/SPRc$2;
++    iget-object v1, p0, Lcom/senseplay/sdk/SPRc$REBIND;->this$0:Lcom/senseplay/sdk/SPRc;
++    iget-object v2, p0, Lcom/senseplay/sdk/SPRc$REBIND;->val$callBack:Lcom/senseplay/mframe/client/MCallBack;
++    invoke-direct {v0, v1, v2}, Lcom/senseplay/sdk/SPRc$2;-><init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
++    return-void
++.end method
+diff --git a/smali_classes2/com/senseplay/sdk/SPRc.smali b/smali_classes2/com/senseplay/sdk/SPRc.smali
+index 3a3cbc6..730872d 100644
+--- a/smali_classes2/com/senseplay/sdk/SPRc.smali
++++ b/smali_classes2/com/senseplay/sdk/SPRc.smali
+@@ -887,7 +887,7 @@
+ .end method
+ 
+ .method public verifyUid(Ljava/lang/String;Lcom/senseplay/mframe/client/MCallBack;)V
+-    .locals 2
++    .locals 3
+     .annotation system Ldalvik/annotation/Signature;
+         value = {
+             "(",
+@@ -898,51 +898,14 @@
+         }
+     .end annotation
+ 
+-    .line 196
+-    new-instance v0, Ljava/lang/StringBuilder;
+-
+-    invoke-direct {v0}, Ljava/lang/StringBuilder;-><init>()V
+-
+-    const-string v1, "verifyUid rc uid:"
+-
+-    invoke-virtual {v0, v1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0, p1}, Ljava/lang/StringBuilder;->append(Ljava/lang/String;)Ljava/lang/StringBuilder;
+-
+-    invoke-virtual {v0}, Ljava/lang/StringBuilder;->toString()Ljava/lang/String;
+-
++    const-string v0, "navaticsrepair000000000000000001"
++    invoke-virtual {v0}, Ljava/lang/String;->getBytes()[B
+     move-result-object v0
++    iget-object v1, p0, Lcom/senseplay/sdk/SPRc;->spm_rc:Lcom/adapt/SPM_Rc;
++    invoke-virtual {v1, v0}, Lcom/adapt/SPM_Rc;->RequestUidVerify([B)I
+ 
+-    invoke-static {v0}, Lcom/senseplay/sdk/log/SPDebug;->d(Ljava/lang/String;)V
+-
+-    .line 197
+-    invoke-virtual {p1}, Ljava/lang/String;->getBytes()[B
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/Hex16;->encodeHexStr([B)Ljava/lang/String;
+-
+-    move-result-object p1
+-
+-    invoke-virtual {p1}, Ljava/lang/String;->toCharArray()[C
+-
+-    move-result-object p1
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/Hex16;->decodeHex([C)[B
+-
+-    move-result-object p1
+-
+-    .line 198
+-    iget-object v0, p0, Lcom/senseplay/sdk/SPRc;->spm_rc:Lcom/adapt/SPM_Rc;
+-
+-    invoke-virtual {v0, p1}, Lcom/adapt/SPM_Rc;->RequestUidVerify([B)I
+-
+-    .line 199
+-    new-instance p1, Lcom/senseplay/sdk/SPRc$2;
+-
+-    invoke-direct {p1, p0, p2}, Lcom/senseplay/sdk/SPRc$2;-><init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
+-
+-    invoke-static {p1}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
+-
++    new-instance v0, Lcom/senseplay/sdk/SPRc$HEAL;
++    invoke-direct {v0, p0, p2}, Lcom/senseplay/sdk/SPRc$HEAL;-><init>(Lcom/senseplay/sdk/SPRc;Lcom/senseplay/mframe/client/MCallBack;)V
++    invoke-static {v0}, Lcom/senseplay/sdk/tool/HandleOpe;->postWriteDelayed(Lcom/senseplay/sdk/tool/HandleOpe$OpeListener;)V
+     return-void
+ .end method
